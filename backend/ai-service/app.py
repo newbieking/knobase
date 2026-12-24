@@ -216,6 +216,17 @@ def validate_text(text: str) -> str:
     return text
 
 
+PDF_DOT_LEADER = re.compile(r"[.\u2026]{4,}")
+PDF_HORIZONTAL_SPACE = re.compile(r"[ \t]{2,}")
+
+
+def clean_pdf_page_text(text: str) -> str:
+    """Collapse TOC dot leaders and redundant horizontal spacing while preserving line breaks."""
+    cleaned = PDF_DOT_LEADER.sub(" ", text.replace("\f", "\n"))
+    lines = [PDF_HORIZONTAL_SPACE.sub(" ", line).strip() for line in cleaned.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
 def parse_file(request: ParseRequest) -> str:
     if any(char in request.name for char in "/\\:") or any(ord(char) < 32 for char in request.name):
         raise HTTPException(400, "文件名不能包含路径或控制字符")
@@ -249,7 +260,7 @@ def parse_file(request: ParseRequest) -> str:
                 if total > MAX_TEXT_CHARS:
                     raise HTTPException(413, "提取的文本过大")
                 # Only actual PDF page breaks produce form feeds.
-                pages.append(page_text.replace("\f", "\n"))
+                pages.append(clean_pdf_page_text(page_text))
             text = "\f".join(pages)
         else:
             # Inspect the in-memory archive before XML decompression; never extract files.

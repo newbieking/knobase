@@ -36,7 +36,10 @@ public class AiClient {
         this.json = json;
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.timeout = Duration.ofSeconds(seconds);
-        this.client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        this.client = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
     }
 
     public record Answer(String answer, List<Citation> citations, double elapsed, String model, String mode,

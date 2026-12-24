@@ -665,5 +665,14 @@ class EmbeddingTests(unittest.TestCase):
         self.assertEqual(body["citations"][0]["documentId"], "leave")
 
 
+class PdfCleanupTests(unittest.TestCase):
+    def test_collapses_toc_dot_leaders_and_extra_spaces(self):
+        raw = "一、软件介绍................2  \n\n  参数   说明\t\t必填\f  保留三个点...结尾"
+        self.assertEqual(
+            app.clean_pdf_page_text(raw),
+            "一、软件介绍 2\n参数 说明 必填\n保留三个点...结尾",
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

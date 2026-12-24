@@ -71,12 +71,12 @@ public class SeedData implements ApplicationRunner {
         repository.insertActivity(new Activity("act-seed-7", "index", "重新整理了企业制度片段", "企业规章制度 · 休假、报销与入职政策", ago(3, 120)));
         repository.insertActivity(new Activity("act-seed-8", "create", "建立了产品知识库", "开始构建团队的产品知识与使用指南", ago(5, 30)));
         repository.insertSession(new Session("session-demo-policy", "年假和差旅报销有哪些规定？", ago(0, 95), List.of(
-                new Message("msg-demo-user", "user", "年假有多少天？出差后多久需要报销，餐补标准是什么？", null, null, null),
+                new Message("msg-demo-user", "user", "年假有多少天？出差后多久需要报销，餐补标准是什么？", null, null, null, null),
                 new Message("msg-demo-assistant", "assistant", "根据示例制度：\n\n1. 年假按累计工作年限计算：满 1 年不满 10 年为 5 天，满 10 年不满 20 年为 10 天，满 20 年为 15 天；一般提前 3 个工作日申请。[1]\n2. 差旅结束后 30 天内提交完整报销申请，附审批单、有效发票与付款凭证。[2]\n3. 境内差旅餐补上限为每人每天 500 元，按实际合规支出审核，已统一供餐不得重复报销，并非固定发放的补贴。[2]\n\n以上是工作空间中的示例政策，个人适用情况请向 HR 或财务确认。",
                         List.of(new Citation("cite-demo-1", "doc-policy-leave", "员工休假与考勤管理制度.pdf", 1,
                                         "累计工作已满 1 年不满 10 年，年休假 5 天；已满 10 年不满 20 年，年休假 10 天；已满 20 年，年休假 15 天。", 0.96),
                                 new Citation("cite-demo-2", "doc-policy-expense", "差旅与费用报销管理办法.docx", 1,
-                                        "差旅结束后 30 天内提交完整报销申请。境内差旅餐费补助上限为每人每天 500 元，按实际合规支出和有效凭证审核。", 0.94)), 1.24, "local-demo"))));
+                                        "差旅结束后 30 天内提交完整报销申请。境内差旅餐费补助上限为每人每天 500 元，按实际合规支出和有效凭证审核。", 0.94)), 1.24, "local-demo", null))));
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         long used = 0;
         for (int i = 0; i < 30; i++) {

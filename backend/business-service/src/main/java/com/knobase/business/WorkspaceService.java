@@ -233,8 +233,8 @@ public class WorkspaceService {
     }
 
     private ChatResponse commitChatAnswer(ChatRequest request, Session existing, String question, AiClient.Answer answer) {
-        Message user = new Message(id("msg"), "user", question, null, null, null);
-        Message assistant = new Message(id("msg"), "assistant", answer.answer(), answer.citations(), answer.elapsed(), answer.model());
+        Message user = new Message(id("msg"), "user", question, null, null, null, null);
+        Message assistant = new Message(id("msg"), "assistant", answer.answer(), answer.citations(), answer.elapsed(), answer.model(), answer.trace());
         return transactions.execute(status -> {
             if (request.kbId() != null) repository.knowledgeBase(request.kbId());
             String sessionId;

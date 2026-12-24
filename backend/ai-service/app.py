@@ -136,6 +136,52 @@ class Citation(BaseModel):
     score: float
 
 
+class ChannelHit(BaseModel):
+    documentId: str
+    name: str
+    page: int
+    score: float
+
+
+class RerankShift(BaseModel):
+    documentId: str
+    name: str
+    page: int
+    localRank: int
+    finalRank: int
+    localScore: float
+    finalScore: float
+
+
+class TraceCandidate(Citation):
+    cited: bool
+
+
+class RetrievalTrace(BaseModel):
+    documentCount: int
+    chunkCount: int
+    hybridSearch: bool
+    semanticRoute: Literal["gateway", "lsi", "disabled"]
+    rerankStatus: Literal["gateway", "local", "disabled", "fallback"]
+    rerankDetail: str | None = None
+    retrievalMs: int
+    rerankMs: int
+    llmMs: int
+    candidateCount: int
+    citedCount: int
+    candidates: list[TraceCandidate]
+    queryTokens: list[str] = Field(default_factory=list)
+    bm25Top: list[ChannelHit] = Field(default_factory=list)
+    tfidfTop: list[ChannelHit] = Field(default_factory=list)
+    denseTop: list[ChannelHit] = Field(default_factory=list)
+    rerankShifts: list[RerankShift] = Field(default_factory=list)
+    dedupDropped: int = 0
+    budgetDropped: int = 0
+    outcome: Literal["answer", "refusal"] = "answer"
+    refusalReason: Literal["evidence_insufficient", "out_of_scope"] | None = None
+    usage: dict | None = None
+
+
 class ChunkRequest(InputModel):
     content: str = Field(max_length=MAX_TEXT_CHARS)
     chunkSize: int = Field(default=CHUNK_SIZE, ge=128, le=8192, strict=True)
@@ -154,6 +200,7 @@ class QueryResponse(BaseModel):
     outcome: Literal["answer", "refusal"]
     refusalReason: Literal["evidence_insufficient", "out_of_scope"] | None = None
     usage: dict | None = None
+    trace: RetrievalTrace | None = None
 
     @model_validator(mode="after")
     def consistent_outcome(self) -> "QueryResponse":
@@ -862,12 +909,12 @@ def document_units(request: QueryRequest) -> tuple[list[Chunk], list[Counter[str
     return chunks, counts
 
 
-def rerank_candidates(question: str, ranked: list[RankedChunk]) -> list[RankedChunk]:
+def rerank_candidates(question: str, ranked: list[RankedChunk]) -> tuple[list[RankedChunk], Literal["gateway", "local", "fallback"], str | None]:
     if len(ranked) < 2:
-        return ranked
+        return ranked, "local", None
     config = rerank_config()
     if config is None:
-        return ranked
+        return ranked, "local", None
     candidates = ranked[:RERANK_CANDIDATES]
     try:
         reranker = GatewayReranker(endpoint=config.base_url, api_key=config.key,
@@ -877,22 +924,51 @@ def rerank_candidates(question: str, ranked: list[RankedChunk]) -> list[RankedCh
         reranked = reranker.compress_documents(documents, question)
         # 两阶段分数尺度不同，模型排序成功后不再混入未经模型评分的尾部候选。
         return [RankedChunk(candidates[document.metadata["index"]].chunk,
-                            round(document.metadata["relevance_score"], 4)) for document in reranked]
+                            round(document.metadata["relevance_score"], 4)) for document in reranked], "gateway", None
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
-        logger.warning("模型重排失败，保留本地重排结果：%s", type(error).__name__)
-        return ranked
+        if isinstance(error, httpx.HTTPStatusError):
+            detail = f"HTTP {error.response.status_code}"
+            logger.warning("模型重排失败，保留本地重排结果：HTTPStatusError %s", error.response.status_code)
+        else:
+            detail = type(error).__name__
+            logger.warning("模型重排失败，保留本地重排结果：%s", type(error).__name__)
+        return ranked, "fallback", detail
 
 
-def rank_chunks(request: QueryRequest) -> list[RankedChunk]:
-    """Relevance-ordered candidates after optional cascade reranking, before context selection."""
+def _channel_hits(chunks: list[Chunk], items: list[tuple[int, float]], limit: int = 5) -> list[dict[str, object]]:
+    return [
+        {"documentId": chunks[idx].document_id, "name": chunks[idx].name,
+         "page": chunks[idx].page, "score": round(float(score), 4)}
+        for idx, score in items[:limit]
+    ]
+
+
+def _rank_chunks_with_meta(request: QueryRequest) -> tuple[list[RankedChunk], dict[str, object]]:
+    """Relevance-ordered candidates plus real retrieval/rerank execution metadata."""
+    started = time.perf_counter()
     if sum(len(document.content) for document in request.documents) > MAX_TEXT_CHARS:
         raise HTTPException(413, "本次检索的文本总量过大，请缩小范围")
+    semantic_route: Literal["gateway", "lsi", "disabled"] = "disabled" if not request.hybridSearch else "lsi"
+    rerank_status: Literal["gateway", "local", "disabled", "fallback"] = "disabled" if not request.reranking else "local"
+    rerank_detail: str | None = None
     query_tokens = tokenize(request.question)
+    token_preview = sorted(meaningful_terms(query_tokens) or set(query_tokens),
+                           key=lambda term: (-term_weight(term), term))[:16]
     if not query_tokens:
-        return []
+        return [], {
+            "documentCount": len(request.documents), "chunkCount": 0, "hybridSearch": request.hybridSearch,
+            "semanticRoute": semantic_route, "rerankStatus": rerank_status, "rerankDetail": None,
+            "retrievalMs": 0, "rerankMs": 0, "queryTokens": [],
+            "bm25Top": [], "tfidfTop": [], "denseTop": [], "rerankShifts": [],
+        }
     chunks, counts = document_units(request)
     if not chunks:
-        return []
+        return [], {
+            "documentCount": len(request.documents), "chunkCount": 0, "hybridSearch": request.hybridSearch,
+            "semanticRoute": semantic_route, "rerankStatus": rerank_status, "rerankDetail": None,
+            "retrievalMs": max(0, int((time.perf_counter() - started) * 1000)), "rerankMs": 0,
+            "queryTokens": token_preview, "bm25Top": [], "tfidfTop": [], "denseTop": [], "rerankShifts": [],
+        }
     frequency: Counter[str] = Counter()
     for count in counts:
         frequency.update(count.keys())
@@ -918,25 +994,36 @@ def rank_chunks(request: QueryRequest) -> list[RankedChunk]:
         bm25[index] = bm_score
         cosine[index] = sum(query_vector.get(term, 0) * weight for term, weight in sorted(vector.items())) / (query_norm * norm)
     dense: list[int] = []
+    dense_candidates: list[tuple[int, float]] = []
     calibrated = False
     if request.hybridSearch:
-        candidates, calibrated = dense_ranking(request, query_tokens, chunks, counts)
+        dense_candidates, calibrated = dense_ranking(request, query_tokens, chunks, counts)
+        semantic_route = "gateway" if calibrated else "lsi"
         if calibrated:
             # 逐条过阈值：不同网关的相似度尺度只有过了标定下限才算召回证据。
-            dense = [index for index, score in candidates if score >= VECTOR_EVIDENCE_FLOOR]
+            dense = [index for index, score in dense_candidates if score >= VECTOR_EVIDENCE_FLOOR]
         else:
             # LSI 分数只在正区间有语义，负相关与零分不构成召回证据。
-            dense = [index for index, score in candidates if score > 0]
+            dense = [index for index, score in dense_candidates if score > 0]
+    bm_order = sorted(bm25, key=lambda index: (-bm25[index], index))
+    cosine_order = sorted(cosine, key=lambda index: (-cosine[index], index))
+    bm25_top = _channel_hits(chunks, [(idx, bm25[idx]) for idx in bm_order])
+    tfidf_top = _channel_hits(chunks, [(idx, cosine[idx]) for idx in cosine_order])
+    dense_top = _channel_hits(chunks, dense_candidates)
     if not bm25:
         # 词面完全没有证据时，只有模型校准过的向量相似度还能单独召回，LSI 分数不配。
         if not (calibrated and dense):
-            return []
-    bm_order = sorted(bm25, key=lambda index: (-bm25[index], index))
+            return [], {
+                "documentCount": len(request.documents), "chunkCount": size, "hybridSearch": request.hybridSearch,
+                "semanticRoute": semantic_route, "rerankStatus": rerank_status, "rerankDetail": None,
+                "retrievalMs": max(0, int((time.perf_counter() - started) * 1000)), "rerankMs": 0,
+                "queryTokens": token_preview, "bm25Top": bm25_top, "tfidfTop": tfidf_top,
+                "denseTop": dense_top, "rerankShifts": [],
+            }
     if not request.hybridSearch:
         maximum = max(bm25.values())
         base_scores = {index: score / maximum for index, score in bm25.items()}
     else:
-        cosine_order = sorted(cosine, key=lambda index: (-cosine[index], index))
         orders: list[tuple[list[int], float]] = [(bm_order, 1.0), (cosine_order, 1.0)]
         if dense:
             orders.append((dense, EMBEDDING_WEIGHT if calibrated else SEMANTIC_WEIGHT))
@@ -959,12 +1046,52 @@ def rank_chunks(request: QueryRequest) -> list[RankedChunk]:
         score = min(1.0, max(0.0, score))
         ranked.append(RankedChunk(chunks[index], round(score, 4)))
     ranked.sort(key=lambda item: (-item.score, item.chunk.document_id, item.chunk.page, item.chunk.ordinal))
-    return rerank_candidates(request.question, ranked) if request.reranking else ranked
+    local_lookup = {
+        (item.chunk.document_id, item.chunk.page, item.chunk.ordinal): (pos, item.score)
+        for pos, item in enumerate(ranked, start=1)
+    }
+    rerank_started = time.perf_counter()
+    if request.reranking:
+        ranked, rerank_status, rerank_detail = rerank_candidates(request.question, ranked)
+    rerank_ms = max(0, int((time.perf_counter() - rerank_started) * 1000)) if request.reranking else 0
+    total_ms = max(0, int((time.perf_counter() - started) * 1000))
+    rerank_shifts: list[dict[str, object]] = []
+    for final_rank, item in enumerate(ranked[:5], start=1):
+        key = (item.chunk.document_id, item.chunk.page, item.chunk.ordinal)
+        local_rank, local_score = local_lookup.get(key, (final_rank, item.score))
+        rerank_shifts.append({
+            "documentId": item.chunk.document_id, "name": item.chunk.name, "page": item.chunk.page,
+            "localRank": local_rank, "finalRank": final_rank,
+            "localScore": round(float(local_score), 4), "finalScore": round(float(item.score), 4),
+        })
+    return ranked, {
+        "documentCount": len(request.documents),
+        "chunkCount": size,
+        "hybridSearch": request.hybridSearch,
+        "semanticRoute": semantic_route,
+        "rerankStatus": rerank_status,
+        "rerankDetail": rerank_detail,
+        "retrievalMs": max(0, total_ms - rerank_ms),
+        "rerankMs": rerank_ms,
+        "queryTokens": token_preview,
+        "bm25Top": bm25_top,
+        "tfidfTop": tfidf_top,
+        "denseTop": dense_top,
+        "rerankShifts": rerank_shifts,
+    }
 
 
-def select_context(ranked: list[RankedChunk], top_k: int) -> list[RankedChunk]:
+def rank_chunks(request: QueryRequest) -> list[RankedChunk]:
+    """Relevance-ordered candidates after optional cascade reranking, before context selection."""
+    ranked, _ = _rank_chunks_with_meta(request)
+    return ranked
+
+
+def _select_context_with_stats(ranked: list[RankedChunk], top_k: int) -> tuple[list[RankedChunk], int, int]:
     selected: list[RankedChunk] = []
     used_chars = 0
+    dedup_dropped = 0
+    budget_dropped = 0
     for item in ranked:
         if len(selected) >= top_k:
             break
@@ -977,13 +1104,28 @@ def select_context(ranked: list[RankedChunk], top_k: int) -> list[RankedChunk]:
             for previous in selected
         )
         if duplicate:
+            dedup_dropped += 1
             continue
         block_length = len(context_block(item.chunk, len(selected) + 1)) + 2
         if used_chars + block_length > CONTEXT_BUDGET:
+            budget_dropped += 1
             continue
         selected.append(item)
         used_chars += block_length
+    return selected, dedup_dropped, budget_dropped
+
+
+def select_context(ranked: list[RankedChunk], top_k: int) -> list[RankedChunk]:
+    selected, _, _ = _select_context_with_stats(ranked, top_k)
     return selected
+
+
+def retrieve_with_trace(request: QueryRequest) -> tuple[list[RankedChunk], dict[str, object]]:
+    ranked, meta = _rank_chunks_with_meta(request)
+    selected, dedup_dropped, budget_dropped = _select_context_with_stats(ranked, request.topK)
+    meta["dedupDropped"] = dedup_dropped
+    meta["budgetDropped"] = budget_dropped
+    return selected, meta
 
 
 def retrieve(request: QueryRequest) -> list[RankedChunk]:
@@ -1213,11 +1355,49 @@ def build_citations(selected: list[RankedChunk]) -> list[Citation]:
     ]
 
 
+def select_citations(answer: str, draft_citations: list[Citation]) -> list[Citation]:
+    referenced = {value for value in re.findall(r"\[(\d+)\]", answer)}
+    return [item for item in draft_citations if item.id in referenced]
+
+
+def build_trace(meta: dict[str, object], draft_citations: list[Citation],
+                citations: list[Citation], llm_ms: int,
+                outcome: Literal["answer", "refusal"] = "answer",
+                refusal_reason: Literal["evidence_insufficient", "out_of_scope"] | None = None,
+                usage: dict | None = None) -> RetrievalTrace:
+    cited_ids = {item.id for item in citations}
+    return RetrievalTrace(
+        documentCount=int(meta["documentCount"]),
+        chunkCount=int(meta["chunkCount"]),
+        hybridSearch=bool(meta["hybridSearch"]),
+        semanticRoute=meta["semanticRoute"],  # type: ignore[arg-type]
+        rerankStatus=meta["rerankStatus"],  # type: ignore[arg-type]
+        rerankDetail=meta["rerankDetail"],  # type: ignore[arg-type]
+        retrievalMs=int(meta["retrievalMs"]),
+        rerankMs=int(meta["rerankMs"]),
+        llmMs=max(0, llm_ms),
+        candidateCount=len(draft_citations),
+        citedCount=len(citations),
+        candidates=[TraceCandidate(**item.model_dump(), cited=item.id in cited_ids) for item in draft_citations],
+        queryTokens=list(meta.get("queryTokens", [])),  # type: ignore[arg-type]
+        bm25Top=[ChannelHit(**h) for h in meta.get("bm25Top", [])],  # type: ignore[arg-type]
+        tfidfTop=[ChannelHit(**h) for h in meta.get("tfidfTop", [])],  # type: ignore[arg-type]
+        denseTop=[ChannelHit(**h) for h in meta.get("denseTop", [])],  # type: ignore[arg-type]
+        rerankShifts=[RerankShift(**s) for s in meta.get("rerankShifts", [])],  # type: ignore[arg-type]
+        dedupDropped=int(meta.get("dedupDropped", 0)),
+        budgetDropped=int(meta.get("budgetDropped", 0)),
+        outcome=outcome,
+        refusalReason=refusal_reason,
+        usage=usage,
+    )
+
+
 @app.post("/internal/query", response_model=QueryResponse)
 async def query(request: QueryRequest) -> QueryResponse:
     started = time.perf_counter()
     config = gateway_config()
-    selected = await asyncio.to_thread(retrieve, request)
+    selected, meta = await asyncio.to_thread(retrieve_with_trace, request)
+    llm_started = time.perf_counter()
     usage = None
     if not selected:
         answer, outcome, refusal_reason = NO_MATCH, "refusal", "evidence_insufficient"
@@ -1227,16 +1407,20 @@ async def query(request: QueryRequest) -> QueryResponse:
     else:
         answer = await asyncio.to_thread(local_answer, request.question, selected)
         outcome, refusal_reason = "answer", None
-    citations = [] if outcome == "refusal" else build_citations(selected)
+    llm_ms = max(0, int((time.perf_counter() - llm_started) * 1000))
+    draft_citations = build_citations(selected) if selected else []
+    citations = select_citations(answer, draft_citations)
+    trace = build_trace(meta, draft_citations, citations, llm_ms, outcome, refusal_reason, usage)
     return QueryResponse(answer=answer, citations=citations, elapsed=max(0, int((time.perf_counter() - started) * 1000)),
-                         model=config.model_name, mode=config.mode, outcome=outcome, refusalReason=refusal_reason, usage=usage)
+                         model=config.model_name, mode=config.mode, outcome=outcome, refusalReason=refusal_reason,
+                         usage=usage, trace=trace)
 
 
 @app.post("/internal/query/stream")
 async def query_stream(request: QueryRequest) -> StreamingResponse:
     started = time.perf_counter()
     config = gateway_config()
-    selected = await asyncio.to_thread(retrieve, request)
+    selected, meta = await asyncio.to_thread(retrieve_with_trace, request)
 
     async def generate():
         draft_citations = build_citations(selected) if selected else []
@@ -1246,6 +1430,7 @@ async def query_stream(request: QueryRequest) -> StreamingResponse:
             "citations": [c.model_dump() for c in draft_citations],
         })
         try:
+            llm_started = time.perf_counter()
             usage = None
             if not selected:
                 answer, outcome, refusal_reason = NO_MATCH, "refusal", "evidence_insufficient"
@@ -1285,7 +1470,9 @@ async def query_stream(request: QueryRequest) -> StreamingResponse:
                     yield sse_event("delta", {"text": answer[idx:idx + step]})
                     await asyncio.sleep(0.01)
 
-            citations = [] if outcome == "refusal" else draft_citations
+            llm_ms = max(0, int((time.perf_counter() - llm_started) * 1000))
+            citations = select_citations(answer, draft_citations)
+            trace = build_trace(meta, draft_citations, citations, llm_ms, outcome, refusal_reason, usage)
             payload = QueryResponse(
                 answer=answer,
                 citations=citations,
@@ -1295,6 +1482,7 @@ async def query_stream(request: QueryRequest) -> StreamingResponse:
                 outcome=outcome,
                 refusalReason=refusal_reason,
                 usage=usage,
+                trace=trace,
             )
             yield sse_event("done", payload.model_dump())
         except HTTPException as error:

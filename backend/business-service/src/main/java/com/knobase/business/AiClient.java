@@ -43,7 +43,7 @@ public class AiClient {
     }
 
     public record Answer(String answer, List<Citation> citations, double elapsed, String model, String mode,
-                         String outcome, String refusalReason, JsonNode usage) {}
+                         String outcome, String refusalReason, JsonNode usage, RetrievalTrace trace) {}
     public record AiHealth(boolean up, String mode, String index, long chunks) {
         public static AiHealth down() { return new AiHealth(false, "local", "unavailable", 0); }
     }
@@ -184,7 +184,81 @@ public class AiClient {
             throw invalidResponse();
         }
         JsonNode usage = node.path("usage").isObject() ? node.path("usage") : null;
-        return new Answer(answer, citations, node.path("elapsed").asDouble(), model, mode, outcome, refusalReason, usage);
+        RetrievalTrace trace = parseTrace(node.path("trace"), allowed);
+        return new Answer(answer, citations, node.path("elapsed").asDouble(), model, mode, outcome, refusalReason, usage, trace);
+    }
+
+    private List<ChannelHit> parseHits(JsonNode array, Map<String, Document> allowed) {
+        if (!array.isArray()) return List.of();
+        List<ChannelHit> hits = new ArrayList<>();
+        for (JsonNode hit : array) {
+            String docId = text(hit, "documentId");
+            if (!allowed.containsKey(docId) || !hit.path("page").canConvertToInt() || hit.path("page").asInt() < 1
+                    || !hit.path("score").isNumber() || !Double.isFinite(hit.path("score").asDouble())) continue;
+            hits.add(new ChannelHit(docId, allowed.get(docId).name(), hit.path("page").asInt(), hit.path("score").asDouble()));
+        }
+        return hits;
+    }
+
+    private List<RerankShift> parseShifts(JsonNode array, Map<String, Document> allowed) {
+        if (!array.isArray()) return List.of();
+        List<RerankShift> shifts = new ArrayList<>();
+        for (JsonNode shift : array) {
+            String docId = text(shift, "documentId");
+            if (!allowed.containsKey(docId) || !shift.path("page").canConvertToInt() || shift.path("page").asInt() < 1) continue;
+            shifts.add(new RerankShift(docId, allowed.get(docId).name(), shift.path("page").asInt(),
+                    shift.path("localRank").asInt(0), shift.path("finalRank").asInt(0),
+                    shift.path("localScore").asDouble(0), shift.path("finalScore").asDouble(0)));
+        }
+        return shifts;
+    }
+
+    private List<String> parseStrings(JsonNode array) {
+        if (!array.isArray()) return List.of();
+        List<String> values = new ArrayList<>();
+        for (JsonNode item : array) {
+            if (item.isTextual()) values.add(item.asText());
+        }
+        return values;
+    }
+
+    private RetrievalTrace parseTrace(JsonNode node, Map<String, Document> allowed) {
+        if (!node.isObject() || !node.path("candidates").isArray()) return null;
+        List<TraceCandidate> candidates = new ArrayList<>();
+        for (JsonNode cand : node.path("candidates")) {
+            String docId = text(cand, "documentId");
+            if (!allowed.containsKey(docId) || !cand.path("page").canConvertToInt() || cand.path("page").asInt() < 1
+                    || !cand.path("score").isNumber() || !Double.isFinite(cand.path("score").asDouble())) continue;
+            candidates.add(new TraceCandidate(text(cand, "id"), docId, allowed.get(docId).name(),
+                    cand.path("page").asInt(), text(cand, "excerpt"), cand.path("score").asDouble(),
+                    cand.path("cited").asBoolean(false)));
+        }
+        String rerankDetail = node.path("rerankDetail").isTextual() ? node.path("rerankDetail").asText() : null;
+        String refusalReason = node.path("refusalReason").isTextual() ? node.path("refusalReason").asText() : null;
+        JsonNode traceUsage = node.path("usage").isObject() ? node.path("usage") : null;
+        return new RetrievalTrace(
+                node.path("documentCount").asInt(0),
+                node.path("chunkCount").asInt(0),
+                node.path("hybridSearch").asBoolean(false),
+                node.path("semanticRoute").asText("lsi"),
+                node.path("rerankStatus").asText("local"),
+                rerankDetail,
+                node.path("retrievalMs").asInt(0),
+                node.path("rerankMs").asInt(0),
+                node.path("llmMs").asInt(0),
+                node.path("candidateCount").asInt(candidates.size()),
+                node.path("citedCount").asInt((int) candidates.stream().filter(TraceCandidate::cited).count()),
+                candidates,
+                parseStrings(node.path("queryTokens")),
+                parseHits(node.path("bm25Top"), allowed),
+                parseHits(node.path("tfidfTop"), allowed),
+                parseHits(node.path("denseTop"), allowed),
+                parseShifts(node.path("rerankShifts"), allowed),
+                node.path("dedupDropped").asInt(0),
+                node.path("budgetDropped").asInt(0),
+                node.path("outcome").asText("answer"),
+                refusalReason,
+                traceUsage);
     }
 
     public AiHealth health() {

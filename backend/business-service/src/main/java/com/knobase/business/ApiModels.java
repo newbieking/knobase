@@ -14,8 +14,20 @@ public final class ApiModels {
                            int chunkCount, String status, String updatedAt, String visibility, String content) {}
     public record Activity(String id, String type, String title, String description, String time) {}
     public record Citation(String id, String documentId, String name, int page, String excerpt, double score) {}
+    public record ChannelHit(String documentId, String name, int page, double score) {}
+    public record RerankShift(String documentId, String name, int page, int localRank, int finalRank,
+                              double localScore, double finalScore) {}
+    public record TraceCandidate(String id, String documentId, String name, int page, String excerpt, double score, boolean cited) {}
+    public record RetrievalTrace(int documentCount, int chunkCount, boolean hybridSearch, String semanticRoute,
+                                 String rerankStatus, String rerankDetail, int retrievalMs, int rerankMs, int llmMs,
+                                 int candidateCount, int citedCount, List<TraceCandidate> candidates,
+                                 List<String> queryTokens, List<ChannelHit> bm25Top, List<ChannelHit> tfidfTop,
+                                 List<ChannelHit> denseTop, List<RerankShift> rerankShifts,
+                                 Integer dedupDropped, Integer budgetDropped, String outcome, String refusalReason,
+                                 com.fasterxml.jackson.databind.JsonNode usage) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Message(String id, String role, String content, List<Citation> citations, Double elapsed, String model) {}
+    public record Message(String id, String role, String content, List<Citation> citations, Double elapsed, String model,
+                          RetrievalTrace trace) {}
     public record Session(String id, String title, String createdAt, List<Message> messages) {}
     public record Settings(
             @NotBlank @Size(max = 120) String model,

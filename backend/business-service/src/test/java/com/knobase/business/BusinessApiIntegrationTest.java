@@ -248,8 +248,8 @@ class BusinessApiIntegrationTest {
         String session = body(mvc.perform(post("/api/chat").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"question\":\"第一问\"}")).andExpect(status().isOk()).andReturn()).path("sessionId").asText();
         for (int round = 0; round < 26; round++) {
-            repository.appendMessages(session, new ApiModels.Message(null, "user", "历史问题" + round, null, null, null),
-                    new ApiModels.Message(null, "assistant", "历史回答" + round, null, null, null));
+            repository.appendMessages(session, new ApiModels.Message(null, "user", "历史问题" + round, null, null, null, null),
+                    new ApiModels.Message(null, "assistant", "历史回答" + round, null, null, null, null));
         }
         mvc.perform(post("/api/chat").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"question\":\"再次提问\",\"sessionId\":\"" + session + "\"}"))

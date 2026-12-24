@@ -676,5 +676,53 @@ class PdfCleanupTests(unittest.TestCase):
         )
 
 
+class RefusalCitationTests(unittest.TestCase):
+    def _draft(self):
+        from app import Citation
+        return [
+            Citation(id=str(i), documentId=f"doc-{i}", name=f"doc-{i}.pdf", page=i, excerpt="text", score=0.9)
+            for i in (1, 2, 3, 4)
+        ]
+
+    def test_select_citations_keeps_only_referenced_ids(self):
+        from app import select_citations
+        draft = self._draft()
+        kept = select_citations("仅提到目录 [4] 和素材提示 [1]，证据不足 [99]。", draft)
+        self.assertEqual([item.id for item in kept], ["1", "4"])
+
+    def test_select_citations_without_markers_returns_empty(self):
+        from app import select_citations
+        self.assertEqual(select_citations("缺少相关说明。", self._draft()), [])
+
+    def test_build_trace_marks_cited_candidates(self):
+        from app import build_trace, select_citations
+        draft = self._draft()
+        citations = select_citations("结论 [1] 与补充 [3]。", draft)
+        trace = build_trace(
+            {
+                "documentCount": 2, "chunkCount": 120, "hybridSearch": True,
+                "semanticRoute": "gateway", "rerankStatus": "gateway", "rerankDetail": None,
+                "retrievalMs": 45, "rerankMs": 220,
+                "queryTokens": ["打印", "美团"],
+                "bm25Top": [{"documentId": "doc-1", "name": "doc-1.pdf", "page": 1, "score": 3.2}],
+                "tfidfTop": [],
+                "denseTop": [{"documentId": "doc-1", "name": "doc-1.pdf", "page": 1, "score": 0.71}],
+                "rerankShifts": [{"documentId": "doc-1", "name": "doc-1.pdf", "page": 1,
+                                  "localRank": 4, "finalRank": 1, "localScore": 0.42, "finalScore": 0.91}],
+                "dedupDropped": 2,
+                "budgetDropped": 0,
+            },
+            draft, citations, 810, "answer", None, {"total_tokens": 512},
+        )
+        self.assertEqual(trace.candidateCount, 4)
+        self.assertEqual(trace.citedCount, 2)
+        self.assertEqual([(c.id, c.cited) for c in trace.candidates], [("1", True), ("2", False), ("3", True), ("4", False)])
+        self.assertEqual(trace.queryTokens, ["打印", "美团"])
+        self.assertEqual(trace.rerankShifts[0].localRank, 4)
+        self.assertEqual(trace.rerankShifts[0].finalRank, 1)
+        self.assertEqual(trace.dedupDropped, 2)
+        self.assertEqual(trace.usage, {"total_tokens": 512})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

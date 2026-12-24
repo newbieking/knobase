@@ -74,6 +74,15 @@ public class ApiController {
     @PostMapping("/chat")
     public ChatResponse chat(@Valid @RequestBody ChatRequest request) { return service.chat(request); }
 
+    @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter chatStream(
+            @Valid @RequestBody ChatRequest request,
+            jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache");
+        return service.chatStream(request);
+    }
+
     @GetMapping("/sessions")
     public List<Session> sessions() { return service.sessions(); }
 

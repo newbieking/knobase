@@ -12,12 +12,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 import static com.knobase.business.ApiModels.*;
 
@@ -65,6 +68,73 @@ public class AiClient {
     }
 
     public Answer query(String question, List<Document> documents, List<Message> history, Settings settings) {
+        Map<String, Object> request = buildQueryPayload(question, documents, history, settings);
+        Map<String, Document> allowed = new HashMap<>();
+        documents.forEach(doc -> allowed.put(doc.id(), doc));
+        JsonNode node = post("/internal/query", request);
+        return parseAnswer(node, allowed);
+    }
+
+    public Answer queryStream(String question, List<Document> documents, List<Message> history, Settings settings,
+                              BiConsumer<String, JsonNode> onEvent) {
+        Map<String, Object> payload = buildQueryPayload(question, documents, history, settings);
+        Map<String, Document> allowed = new HashMap<>();
+        documents.forEach(doc -> allowed.put(doc.id(), doc));
+        try {
+            var request = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/query/stream")).timeout(timeout)
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .header("Accept", "text/event-stream")
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)).build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofLines());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new ApiException(response.statusCode() == 400 || response.statusCode() == 422
+                        ? HttpStatus.UNPROCESSABLE_ENTITY : HttpStatus.BAD_GATEWAY,
+                        "AI 服务流式请求失败（HTTP " + response.statusCode() + "）");
+            }
+            String currentEvent = null;
+            StringBuilder data = new StringBuilder();
+            Answer finalAnswer = null;
+            try (Stream<String> lines = response.body()) {
+                for (var it = lines.iterator(); it.hasNext(); ) {
+                    String line = it.next();
+                    if (line.isEmpty()) {
+                        if (currentEvent != null && !data.isEmpty()) {
+                            JsonNode node = json.readTree(data.toString());
+                            if (currentEvent.equals("error")) {
+                                String msg = node.path("message").asText("AI 服务流式响应失败");
+                                throw new ApiException(HttpStatus.BAD_GATEWAY, msg);
+                            } else if (currentEvent.equals("done")) {
+                                finalAnswer = parseAnswer(node, allowed);
+                                break;
+                            } else if (currentEvent.equals("meta") || currentEvent.equals("delta")) {
+                                onEvent.accept(currentEvent, node);
+                            }
+                        }
+                        currentEvent = null;
+                        data.setLength(0);
+                    } else if (line.startsWith("event:")) {
+                        currentEvent = line.substring(6).strip();
+                    } else if (line.startsWith("data:")) {
+                        if (!data.isEmpty()) data.append('\n');
+                        data.append(line.substring(5).stripLeading());
+                    }
+                }
+            }
+            if (finalAnswer == null) throw invalidResponse();
+            return finalAnswer;
+        } catch (ApiException e) {
+            throw e;
+        } catch (HttpTimeoutException e) {
+            throw new ApiException(HttpStatus.GATEWAY_TIMEOUT, "AI 服务响应超时，请稍后重试");
+        } catch (IOException e) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI 解析与检索服务不可用，请启动 127.0.0.1:9001 上的 Python 服务后重试");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI 服务请求已中断，请重试");
+        }
+    }
+
+    private Map<String, Object> buildQueryPayload(String question, List<Document> documents, List<Message> history, Settings settings) {
         List<Map<String, String>> sources = documents.stream().map(doc -> Map.of(
                 "id", doc.id(), "name", doc.name(), "content", doc.content(), "kbId", doc.kbId())).toList();
         List<Map<String, String>> messages = history.stream().map(message -> Map.of(
@@ -81,15 +151,16 @@ public class AiClient {
         request.put("hybridSearch", settings.hybridSearch());
         request.put("reranking", settings.reranking());
         request.put("chunkSize", settings.chunkSize());
-        JsonNode node = post("/internal/query", request);
+        return request;
+    }
+
+    private Answer parseAnswer(JsonNode node, Map<String, Document> allowed) {
         String answer = text(node, "answer");
         String model = text(node, "model");
         String mode = mode(node);
         if (answer.isBlank() || model.isBlank() || !node.path("citations").isArray()
                 || !node.path("elapsed").isNumber() || !Double.isFinite(node.path("elapsed").asDouble())
                 || node.path("elapsed").asDouble() < 0) throw invalidResponse();
-        Map<String, Document> allowed = new HashMap<>();
-        documents.forEach(doc -> allowed.put(doc.id(), doc));
         List<Citation> citations = new ArrayList<>();
         for (JsonNode cite : node.path("citations")) {
             String docId = text(cite, "documentId");

@@ -178,6 +178,61 @@ public class WorkspaceService {
             transactions.executeWithoutResult(status -> repository.recordQuery(false, 0, 0));
             throw e;
         }
+        return commitChatAnswer(request, existing, question, answer);
+    }
+
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter chatStream(ChatRequest request) {
+        if (request.kbId() != null && request.kbId().isBlank()) throw ApiException.badRequest("kbId 不能为空字符串");
+        if (request.sessionId() != null && request.sessionId().isBlank()) throw ApiException.badRequest("sessionId 不能为空字符串");
+        if (request.kbId() != null) repository.knowledgeBase(request.kbId());
+        Session existing = request.sessionId() == null ? null : repository.session(request.sessionId(), false);
+        List<Document> docs = repository.readyDocuments(request.kbId());
+        Settings settings = repository.settings();
+        String question = request.question().strip();
+        var emitter = new org.springframework.web.servlet.mvc.method.annotation.SseEmitter(120_000L);
+        var closed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        emitter.onCompletion(() -> closed.set(true));
+        emitter.onTimeout(() -> { closed.set(true); emitter.complete(); });
+        emitter.onError(e -> closed.set(true));
+        Thread worker = new Thread(() -> {
+            try {
+                AiClient.Answer answer = ai.queryStream(question, docs, history(existing), settings, (event, payload) -> {
+                    if (closed.get()) return;
+                    try {
+                        emitter.send(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.event()
+                                .name(event).data(payload));
+                    } catch (Exception e) {
+                        closed.set(true);
+                    }
+                });
+                if (closed.get()) return;
+                ChatResponse saved = commitChatAnswer(request, existing, question, answer);
+                var done = java.util.Map.of(
+                        "sessionId", saved.sessionId(),
+                        "message", saved.message(),
+                        "mode", saved.mode(),
+                        "outcome", answer.outcome());
+                emitter.send(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.event()
+                        .name("done").data(done));
+                emitter.complete();
+            } catch (Exception e) {
+                transactions.executeWithoutResult(status -> repository.recordQuery(false, 0, 0));
+                if (!closed.get()) {
+                    try {
+                        String message = e instanceof ApiException apiEx ? apiEx.getMessage() : "流式问答失败，请稍后重试";
+                        emitter.send(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.event()
+                                .name("error").data(java.util.Map.of("message", message)));
+                    } catch (Exception ignored) { /* client already disconnected */ }
+                    emitter.complete();
+                }
+            }
+        }, "knobase-chat-stream");
+        worker.setDaemon(true);
+        worker.start();
+        return emitter;
+    }
+
+    private ChatResponse commitChatAnswer(ChatRequest request, Session existing, String question, AiClient.Answer answer) {
         Message user = new Message(id("msg"), "user", question, null, null, null);
         Message assistant = new Message(id("msg"), "assistant", answer.answer(), answer.citations(), answer.elapsed(), answer.model());
         return transactions.execute(status -> {

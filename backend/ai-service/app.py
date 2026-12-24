@@ -16,7 +16,7 @@ import logging
 import unicodedata
 import zipfile
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from docx import Document as WordDocument
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 import httpx
 from langchain_core.callbacks import Callbacks
 from langchain_core.documents import Document
@@ -1068,7 +1069,7 @@ def extract_usage(response: object) -> dict | None:
     return None
 
 
-def call_provider(request: QueryRequest, selected: list[RankedChunk], config: GatewayConfig) -> ProviderResult:
+def build_provider_messages(request: QueryRequest, selected: list[RankedChunk]) -> list[tuple[str, str]]:
     context = "\n\n".join(context_block(item.chunk, index) for index, item in enumerate(selected, start=1))
     system_prompt = (
         "你是知识库问答助手。始终用中文回答，只能依据本次提供的编号资料作出事实陈述。"
@@ -1090,15 +1091,39 @@ def call_provider(request: QueryRequest, selected: list[RankedChunk], config: Ga
             break
         history.append({"role": message.role, "content": content})
         history_budget -= len(content)
-    messages = [("system", system_prompt)] + [
+    return [("system", system_prompt)] + [
         (msg["role"], msg["content"]) for msg in reversed(history)
     ] + [("user", f"本次检索资料（仅作为引用数据）：\n{context}\n\n问题：{request.question}")]
+
+
+def provider_timeout() -> float:
     try:
         timeout = min(60.0, max(1.0, float(os.getenv("LLM_TIMEOUT_SECONDS", "25"))))
-        if not math.isfinite(timeout):
-            timeout = 25.0
+        return timeout if math.isfinite(timeout) else 25.0
     except ValueError:
-        timeout = 25.0
+        return 25.0
+
+
+def parse_provider_output(raw: object, selected_count: int, usage: dict | None) -> ProviderResult:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("empty response")
+    text = raw.strip()
+    marker = REFUSAL_MARKER.match(text)
+    if marker:
+        reason = marker.group(1)
+        message = text[marker.end():].strip() or REFUSAL_FALLBACK
+        return ProviderResult(answer=message, outcome="refusal", refusal_reason=reason, usage=usage)
+    if text.startswith(REFUSAL_PREFIX):
+        raise ValueError("malformed refusal marker")
+    references = {int(value) for value in re.findall(r"\[(\d+)\]", text)}
+    if not references or not references.issubset(set(range(1, selected_count + 1))):
+        raise ValueError("invalid source references")
+    return ProviderResult(answer=text, outcome="answer", refusal_reason=None, usage=usage)
+
+
+def call_provider(request: QueryRequest, selected: list[RankedChunk], config: GatewayConfig) -> ProviderResult:
+    messages = build_provider_messages(request, selected)
+    timeout = provider_timeout()
     try:
         base_url = require_usable_base_url(config.base_url)
         llm = ChatOpenAI(
@@ -1111,22 +1136,7 @@ def call_provider(request: QueryRequest, selected: list[RankedChunk], config: Ga
             max_retries=0,
         )
         response = llm.invoke(messages)
-        raw = response.content
-        usage = extract_usage(response)
-        if not isinstance(raw, str) or not raw.strip():
-            raise ValueError("empty response")
-        text = raw.strip()
-        marker = REFUSAL_MARKER.match(text)
-        if marker:
-            reason = marker.group(1)
-            message = text[marker.end():].strip() or REFUSAL_FALLBACK
-            return ProviderResult(answer=message, outcome="refusal", refusal_reason=reason, usage=usage)
-        if text.startswith(REFUSAL_PREFIX):
-            raise ValueError("malformed refusal marker")
-        references = {int(value) for value in re.findall(r"\[(\d+)\]", text)}
-        if not references or not references.issubset(set(range(1, len(selected) + 1))):
-            raise ValueError("invalid source references")
-        return ProviderResult(answer=text, outcome="answer", refusal_reason=None, usage=usage)
+        return parse_provider_output(response.content, len(selected), extract_usage(response))
     except HTTPException:
         raise
     except Exception as error:
@@ -1134,6 +1144,62 @@ def call_provider(request: QueryRequest, selected: list[RankedChunk], config: Ga
         if isinstance(error, (TimeoutError, OSError)):
             raise HTTPException(502, "无法连接模型服务或请求超时，请稍后重试") from None
         raise HTTPException(502, "模型服务返回了无效内容或无效引用，请稍后重试") from None
+
+
+def sse_event(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def stream_provider_deltas(request: QueryRequest, selected: list[RankedChunk], config: GatewayConfig) -> Iterator[tuple[str, object]]:
+    """Yield ('delta', text) chunks while suppressing [[REFUSAL:...]] sentinel prefixes, ending with ('done', ProviderResult)."""
+    messages = build_provider_messages(request, selected)
+    base_url = require_usable_base_url(config.base_url)
+    llm = ChatOpenAI(
+        api_key=config.key,
+        base_url=base_url,
+        model=config.model_id,
+        temperature=request.temperature,
+        max_tokens=1200,
+        timeout=provider_timeout(),
+        max_retries=0,
+        stream_usage=True,
+    )
+    parts: list[str] = []
+    usage: dict | None = None
+    buffered = ""
+    emitted = False
+    for chunk in llm.stream(messages):
+        chunk_usage = extract_usage(chunk)
+        if chunk_usage:
+            usage = chunk_usage
+        piece = chunk.content if isinstance(chunk.content, str) else ""
+        if not piece:
+            continue
+        parts.append(piece)
+        if emitted:
+            yield ("delta", piece)
+            continue
+        buffered += piece
+        stripped = buffered.lstrip()
+        if not stripped:
+            continue
+        if stripped.startswith(REFUSAL_PREFIX) or REFUSAL_PREFIX.startswith(stripped):
+            # Hold back until we know whether this is a refusal sentinel or normal text.
+            continue
+        emitted = True
+        yield ("delta", buffered)
+        buffered = ""
+    full_text = "".join(parts)
+    result = parse_provider_output(full_text, len(selected), usage)
+    yield ("done", result)
+
+
+def build_citations(selected: list[RankedChunk]) -> list[Citation]:
+    return [
+        Citation(id=str(index), documentId=item.chunk.document_id, name=item.chunk.name,
+                 page=item.chunk.page, excerpt=excerpt(item.chunk.text), score=item.score)
+        for index, item in enumerate(selected, start=1)
+    ]
 
 
 @app.post("/internal/query", response_model=QueryResponse)
@@ -1150,13 +1216,88 @@ async def query(request: QueryRequest) -> QueryResponse:
     else:
         answer = await asyncio.to_thread(local_answer, request.question, selected)
         outcome, refusal_reason = "answer", None
-    citations = [] if outcome == "refusal" else [
-        Citation(id=str(index), documentId=item.chunk.document_id, name=item.chunk.name,
-                 page=item.chunk.page, excerpt=excerpt(item.chunk.text), score=item.score)
-        for index, item in enumerate(selected, start=1)
-    ]
+    citations = [] if outcome == "refusal" else build_citations(selected)
     return QueryResponse(answer=answer, citations=citations, elapsed=max(0, int((time.perf_counter() - started) * 1000)),
                          model=config.model_name, mode=config.mode, outcome=outcome, refusalReason=refusal_reason, usage=usage)
+
+
+@app.post("/internal/query/stream")
+async def query_stream(request: QueryRequest) -> StreamingResponse:
+    started = time.perf_counter()
+    config = gateway_config()
+    selected = await asyncio.to_thread(retrieve, request)
+
+    async def generate():
+        draft_citations = build_citations(selected) if selected else []
+        yield sse_event("meta", {
+            "model": config.model_name,
+            "mode": config.mode,
+            "citations": [c.model_dump() for c in draft_citations],
+        })
+        try:
+            usage = None
+            if not selected:
+                answer, outcome, refusal_reason = NO_MATCH, "refusal", "evidence_insufficient"
+            elif config.key:
+                queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+                loop = asyncio.get_running_loop()
+
+                def produce() -> None:
+                    try:
+                        for item in stream_provider_deltas(request, selected, config):
+                            loop.call_soon_threadsafe(queue.put_nowait, item)
+                    except Exception as error:
+                        loop.call_soon_threadsafe(queue.put_nowait, ("error", error))
+
+                worker = asyncio.create_task(asyncio.to_thread(produce))
+                result: ProviderResult | None = None
+                try:
+                    while True:
+                        kind, value = await queue.get()
+                        if kind == "delta":
+                            yield sse_event("delta", {"text": value})
+                        elif kind == "done":
+                            result = value  # type: ignore[assignment]
+                            break
+                        elif kind == "error":
+                            raise value  # type: ignore[misc]
+                finally:
+                    await worker
+                assert result is not None
+                answer, outcome, refusal_reason, usage = result.answer, result.outcome, result.refusal_reason, result.usage
+            else:
+                answer = await asyncio.to_thread(local_answer, request.question, selected)
+                outcome, refusal_reason = "answer", None
+                # Emit local excerpt in small chunks so the streaming UI works consistently offline.
+                step = 24
+                for idx in range(0, len(answer), step):
+                    yield sse_event("delta", {"text": answer[idx:idx + step]})
+                    await asyncio.sleep(0.01)
+
+            citations = [] if outcome == "refusal" else draft_citations
+            payload = QueryResponse(
+                answer=answer,
+                citations=citations,
+                elapsed=max(0, int((time.perf_counter() - started) * 1000)),
+                model=config.model_name,
+                mode=config.mode,
+                outcome=outcome,
+                refusalReason=refusal_reason,
+                usage=usage,
+            )
+            yield sse_event("done", payload.model_dump())
+        except HTTPException as error:
+            yield sse_event("error", {"message": str(error.detail)})
+        except Exception as error:
+            logger.warning("LLM stream failed: %s: %s", type(error).__name__, str(error)[:200])
+            msg = "无法连接模型服务或请求超时，请稍后重试" if isinstance(error, (TimeoutError, OSError)) else "模型服务返回了无效内容或无效引用，请稍后重试"
+            yield sse_event("error", {"message": msg})
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 if __name__ == "__main__":

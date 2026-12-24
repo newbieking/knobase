@@ -180,6 +180,10 @@ class RetrievalTrace(BaseModel):
     outcome: Literal["answer", "refusal"] = "answer"
     refusalReason: Literal["evidence_insufficient", "out_of_scope"] | None = None
     usage: dict | None = None
+    rewriteStatus: Literal["rewritten", "skipped_no_history", "skipped_offline", "fallback"] = "skipped_no_history"
+    rewrittenQuery: str | None = None
+    rewriteMs: int = 0
+    rewriteDetail: str | None = None
 
 
 class ChunkRequest(InputModel):
@@ -1360,6 +1364,62 @@ def select_citations(answer: str, draft_citations: list[Citation]) -> list[Citat
     return [item for item in draft_citations if item.id in referenced]
 
 
+def rewrite_query(request: QueryRequest, config: GatewayConfig) -> tuple[str, dict[str, object]]:
+    """Resolve multi-turn references into a standalone retrieval query; never alters the generation question."""
+    if not config.key:
+        return request.question, {
+            "rewriteStatus": "skipped_offline", "rewrittenQuery": None, "rewriteMs": 0, "rewriteDetail": None,
+        }
+    if not request.history:
+        return request.question, {
+            "rewriteStatus": "skipped_no_history", "rewrittenQuery": None, "rewriteMs": 0, "rewriteDetail": None,
+        }
+    started = time.perf_counter()
+    recent = "\n".join(
+        f"{'用户' if msg.role == 'user' else '助手'}：{msg.content[:400]}"
+        for msg in request.history[-6:]
+    )
+    messages = [
+        ("system", (
+            "你是检索查询改写器。根据最近对话，把用户最新问题中的代词、省略或上下文指代补全为"
+            "一句独立、清晰、适合知识库检索的中文查询。只输出改写后的查询文本，不要解释、不要加引号、"
+            "不要回答问题。如果原问题已经独立清晰，直接原样输出。"
+        )),
+        ("user", f"最近对话：\n{recent}\n\n最新问题：{request.question}"),
+    ]
+    try:
+        base_url = require_usable_base_url(config.base_url)
+        llm = ChatOpenAI(
+            api_key=config.key,
+            base_url=base_url,
+            model=config.model_id,
+            temperature=0,
+            max_tokens=120,
+            timeout=min(5.0, provider_timeout()),
+            max_retries=0,
+        )
+        response = llm.invoke(messages)
+        rewritten = response.content.strip().strip('"“”') if isinstance(response.content, str) else ""
+        if not rewritten or len(rewritten) > 500:
+            raise ValueError("invalid rewritten query")
+        elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
+        return rewritten, {
+            "rewriteStatus": "rewritten",
+            "rewrittenQuery": rewritten,
+            "rewriteMs": elapsed_ms,
+            "rewriteDetail": None,
+        }
+    except Exception as error:
+        elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
+        logger.warning("Query rewrite failed, using original question: %s", type(error).__name__)
+        return request.question, {
+            "rewriteStatus": "fallback",
+            "rewrittenQuery": None,
+            "rewriteMs": elapsed_ms,
+            "rewriteDetail": type(error).__name__,
+        }
+
+
 def build_trace(meta: dict[str, object], draft_citations: list[Citation],
                 citations: list[Citation], llm_ms: int,
                 outcome: Literal["answer", "refusal"] = "answer",
@@ -1389,6 +1449,10 @@ def build_trace(meta: dict[str, object], draft_citations: list[Citation],
         outcome=outcome,
         refusalReason=refusal_reason,
         usage=usage,
+        rewriteStatus=meta.get("rewriteStatus", "skipped_no_history"),  # type: ignore[arg-type]
+        rewrittenQuery=meta.get("rewrittenQuery"),  # type: ignore[arg-type]
+        rewriteMs=int(meta.get("rewriteMs", 0)),
+        rewriteDetail=meta.get("rewriteDetail"),  # type: ignore[arg-type]
     )
 
 
@@ -1396,7 +1460,10 @@ def build_trace(meta: dict[str, object], draft_citations: list[Citation],
 async def query(request: QueryRequest) -> QueryResponse:
     started = time.perf_counter()
     config = gateway_config()
-    selected, meta = await asyncio.to_thread(retrieve_with_trace, request)
+    retrieval_query, rewrite_meta = await asyncio.to_thread(rewrite_query, request, config)
+    retrieval_request = request if retrieval_query == request.question else request.model_copy(update={"question": retrieval_query})
+    selected, meta = await asyncio.to_thread(retrieve_with_trace, retrieval_request)
+    meta.update(rewrite_meta)
     llm_started = time.perf_counter()
     usage = None
     if not selected:
@@ -1420,7 +1487,10 @@ async def query(request: QueryRequest) -> QueryResponse:
 async def query_stream(request: QueryRequest) -> StreamingResponse:
     started = time.perf_counter()
     config = gateway_config()
-    selected, meta = await asyncio.to_thread(retrieve_with_trace, request)
+    retrieval_query, rewrite_meta = await asyncio.to_thread(rewrite_query, request, config)
+    retrieval_request = request if retrieval_query == request.question else request.model_copy(update={"question": retrieval_query})
+    selected, meta = await asyncio.to_thread(retrieve_with_trace, retrieval_request)
+    meta.update(rewrite_meta)
 
     async def generate():
         draft_citations = build_citations(selected) if selected else []

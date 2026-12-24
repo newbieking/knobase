@@ -37,6 +37,10 @@ export type RetrievalTrace = {
   outcome?: 'answer' | 'refusal';
   refusalReason?: 'evidence_insufficient' | 'out_of_scope' | null;
   usage?: Record<string, number> | null;
+  rewriteStatus?: 'rewritten' | 'skipped_no_history' | 'skipped_offline' | 'fallback';
+  rewrittenQuery?: string | null;
+  rewriteMs?: number | null;
+  rewriteDetail?: string | null;
 };
 export type Message = { id: string; role: 'user' | 'assistant'; content: string; citations?: Citation[]; elapsed?: number; model?: string; trace?: RetrievalTrace };
 export type Session = { id: string; title: string; createdAt: string; messages: Message[] };

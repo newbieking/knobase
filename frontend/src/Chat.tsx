@@ -80,11 +80,30 @@ function ExecutionChain({
         <div className="trace-body">
           {debugMode && (
             <>
-              <div className="trace-step unimplemented">
-                <span className="trace-dot idle" />
+              <div className={`trace-step ${trace.rewriteStatus === 'rewritten' || trace.rewriteStatus === 'fallback' ? '' : 'unimplemented'}`}>
+                <span className={`trace-dot ${trace.rewriteStatus === 'fallback' ? 'warn' : trace.rewriteStatus === 'rewritten' ? '' : 'idle'}`} />
                 <div>
-                  <strong>1. Query 改写（Query Rewrite）<em>未启用</em></strong>
-                  <p>预留节点：多轮指代消解与问题规范化（当前使用原问题直接进入分词）</p>
+                  <strong>
+                    1. Query 改写（Query Rewrite）
+                    <em>
+                      {trace.rewriteStatus === 'rewritten'
+                        ? `已改写 · ${trace.rewriteMs ?? 0}ms`
+                        : trace.rewriteStatus === 'fallback'
+                          ? `回退原问题${trace.rewriteDetail ? ` · ${trace.rewriteDetail}` : ''}`
+                          : trace.rewriteStatus === 'skipped_offline'
+                            ? '离线跳过'
+                            : '首轮跳过'}
+                    </em>
+                  </strong>
+                  <p>
+                    {trace.rewriteStatus === 'rewritten' && trace.rewrittenQuery
+                      ? `检索词：${trace.rewrittenQuery}（仅用于检索，生成仍使用原问题）`
+                      : trace.rewriteStatus === 'fallback'
+                        ? '改写调用失败，已自动回退使用原问题检索'
+                        : trace.rewriteStatus === 'skipped_offline'
+                          ? '未配置模型网关，直接使用原问题检索'
+                          : '无多轮历史上下文，首轮直接使用原问题检索（零额外延迟）'}
+                  </p>
                 </div>
               </div>
               <div className="trace-step unimplemented">

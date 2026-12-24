@@ -724,5 +724,43 @@ class RefusalCitationTests(unittest.TestCase):
         self.assertEqual(trace.usage, {"total_tokens": 512})
 
 
+class QueryRewriteTests(unittest.TestCase):
+    def _config(self, key="sk-test"):
+        from app import GatewayConfig
+        return GatewayConfig(key=key, base_url="https://api.example.com/v1", model_id="m", model_name="m")
+
+    def test_skips_when_offline_or_no_history(self):
+        from app import QueryRequest, rewrite_query
+        req = QueryRequest(**query_payload("它支持打印吗？", history=[]))
+        q1, m1 = rewrite_query(req, self._config(key=""))
+        self.assertEqual(q1, "它支持打印吗？")
+        self.assertEqual(m1["rewriteStatus"], "skipped_offline")
+        q2, m2 = rewrite_query(req, self._config())
+        self.assertEqual(q2, "它支持打印吗？")
+        self.assertEqual(m2["rewriteStatus"], "skipped_no_history")
+
+    def test_rewrites_with_history_and_falls_back_on_error(self):
+        from app import QueryRequest, rewrite_query
+        req = QueryRequest(**query_payload("它支持小票样式吗？", history=[
+            {"role": "user", "content": "美团提供有哪些打印功能？"},
+            {"role": "assistant", "content": "美团支持收银、后厨及标签打印机。"},
+        ]))
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = MagicMock(content="\"美团管家是否支持小票样式打印？\"")
+        with patch("app.ChatOpenAI", return_value=mock_llm):
+            rewritten, meta = rewrite_query(req, self._config())
+        self.assertEqual(rewritten, "美团管家是否支持小票样式打印？")
+        self.assertEqual(meta["rewriteStatus"], "rewritten")
+        self.assertEqual(meta["rewrittenQuery"], "美团管家是否支持小票样式打印？")
+
+        failing_llm = MagicMock()
+        failing_llm.invoke.side_effect = TimeoutError("timeout")
+        with patch("app.ChatOpenAI", return_value=failing_llm):
+            fb_query, fb_meta = rewrite_query(req, self._config())
+        self.assertEqual(fb_query, "它支持小票样式吗？")
+        self.assertEqual(fb_meta["rewriteStatus"], "fallback")
+        self.assertEqual(fb_meta["rewriteDetail"], "TimeoutError")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

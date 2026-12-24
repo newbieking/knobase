@@ -24,7 +24,8 @@ public final class ApiModels {
                                  List<String> queryTokens, List<ChannelHit> bm25Top, List<ChannelHit> tfidfTop,
                                  List<ChannelHit> denseTop, List<RerankShift> rerankShifts,
                                  Integer dedupDropped, Integer budgetDropped, String outcome, String refusalReason,
-                                 com.fasterxml.jackson.databind.JsonNode usage) {}
+                                 com.fasterxml.jackson.databind.JsonNode usage,
+                                 String rewriteStatus, String rewrittenQuery, Integer rewriteMs, String rewriteDetail) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Message(String id, String role, String content, List<Citation> citations, Double elapsed, String model,
                           RetrievalTrace trace) {}

@@ -236,6 +236,10 @@ public class AiClient {
         String rerankDetail = node.path("rerankDetail").isTextual() ? node.path("rerankDetail").asText() : null;
         String refusalReason = node.path("refusalReason").isTextual() ? node.path("refusalReason").asText() : null;
         JsonNode traceUsage = node.path("usage").isObject() ? node.path("usage") : null;
+        String rewriteStatus = node.path("rewriteStatus").isTextual() ? node.path("rewriteStatus").asText() : "skipped_no_history";
+        String rewrittenQuery = node.path("rewrittenQuery").isTextual() ? node.path("rewrittenQuery").asText() : null;
+        Integer rewriteMs = node.path("rewriteMs").isInt() ? node.path("rewriteMs").asInt() : 0;
+        String rewriteDetail = node.path("rewriteDetail").isTextual() ? node.path("rewriteDetail").asText() : null;
         return new RetrievalTrace(
                 node.path("documentCount").asInt(0),
                 node.path("chunkCount").asInt(0),
@@ -258,7 +262,11 @@ public class AiClient {
                 node.path("budgetDropped").asInt(0),
                 node.path("outcome").asText("answer"),
                 refusalReason,
-                traceUsage);
+                traceUsage,
+                rewriteStatus,
+                rewrittenQuery,
+                rewriteMs,
+                rewriteDetail);
     }
 
     public AiHealth health() {

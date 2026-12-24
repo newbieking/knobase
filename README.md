@@ -1,8 +1,24 @@
 # 知序 Knobase · 企业知识工作台
 
-知序是一个面向企业团队的本地知识管理与 RAG（检索增强生成）问答平台。采用 **前端 + Java 业务服务 + Python AI 服务** 三层架构，支持文档上传解析、知识库管理、混合检索与 AI 问答，并提供完整的引用追溯能力。
+[![CI](https://github.com/newbieking/knobase/actions/workflows/ci.yml/badge.svg)](https://github.com/newbieking/knobase/actions/workflows/ci.yml)
+
+知序是一个面向企业团队的本地知识管理与 RAG（检索增强生成）问答平台。采用 **前端 + Java 业务服务 + Python AI 服务** 三层架构，支持文档上传解析、知识库管理、三路混合检索、级联重排与可追溯引用问答，并内置自动化评测回归门禁。
 
 > 当前为单用户本地演示版本，不包含生产级身份认证与多租户隔离。
+
+---
+
+## 核心亮点与实测基线
+
+基于 `24` 篇文档 / `79` 个片段 / **`192` 条评测用例**（详见 [docs/eval-baseline.md](docs/eval-baseline.md) 与 [docs/roadmap.md](docs/roadmap.md)）：
+
+| 维度 | 实测结果 | 说明 |
+|---|---|---|
+| **离线混合检索** | `docHit@5 = 0.881` · `ndcg@10 = 0.797` · `passageRecall@5 = 0.866` | BM25 + TF-IDF + LSI 三路 RRF 融合 + 本地重排 |
+| **检索延迟** | **均值 `6 ms` / P95 `32 ms`** | SQLite 持久索引按内容哈希缓存分段与向量 |
+| **复述类召回（paraphrase）** | 纯词面 **`0.605`** → 离线 LSI **`0.674`** → 真实向量网关 **`0.930`** | 真实网关相对纯词面基线提升 **+32.5pp** |
+| **CI 回归门禁** | GitHub Actions 独立校验 | 含综合指标门槛及 `paraphrase` 独立回归门（防止语义路静默失效） |
+| **拒答与契约** | `[[REFUSAL:reason]]` 三态哨兵协议 | 区分 `answer` / `refusal` / 错误，避免无引用合理拒答被误判为 502 |
 
 ---
 

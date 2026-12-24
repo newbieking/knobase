@@ -667,9 +667,11 @@ class EmbeddingTests(unittest.TestCase):
 
 class PdfCleanupTests(unittest.TestCase):
     def test_collapses_toc_dot_leaders_and_extra_spaces(self):
+        from app import clean_pdf_page_text
+
         raw = "一、软件介绍................2  \n\n  参数   说明\t\t必填\f  保留三个点...结尾"
         self.assertEqual(
-            app.clean_pdf_page_text(raw),
+            clean_pdf_page_text(raw),
             "一、软件介绍 2\n参数 说明 必填\n保留三个点...结尾",
         )
 

@@ -1,4 +1,4 @@
-export type Page = 'overview' | 'knowledge' | 'documents' | 'chat' | 'agents' | 'analytics' | 'settings';
+export type Page = 'overview' | 'knowledge' | 'documents' | 'chat' | 'analytics' | 'settings';
 export type KnowledgeBase = { id: string; name: string; description: string; color: string; icon: string; documentCount: number; chunkCount: number; status: 'ready' | 'indexing'; updatedAt: string; visibility: 'team' | 'private'; tags: string[] };
 export type Document = { id: string; name: string; kbId: string; type: string; size: number; chunkCount: number; status: 'ready' | 'processing' | 'failed'; updatedAt: string; visibility: 'team' | 'private'; content: string };
 export type Activity = { id: string; type: 'upload' | 'chat' | 'create' | 'index'; title: string; description: string; time: string };

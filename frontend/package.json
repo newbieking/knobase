@@ -7,8 +7,8 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "start:business": "mvn -f backend/business-service/pom.xml spring-boot:run",
-    "start:ai": "python -m uvicorn app:app --app-dir backend/ai-service --host 127.0.0.1 --port 9001"
+    "start:business": "mvn -f ../backend/business-service/pom.xml spring-boot:run",
+    "start:ai": "python -m uvicorn app:app --app-dir ../backend/ai-service --host 127.0.0.1 --port 9001"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

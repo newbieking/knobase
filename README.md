@@ -90,22 +90,23 @@
 ## 项目结构
 
 ```
-my-rag/
-├── index.html                          # 前端入口 HTML
-├── package.json                        # 前端依赖与脚本
-├── vite.config.ts                      # Vite 配置（代理 /api → Java 9090）
-├── tsconfig.json                       # TypeScript 配置
-├── src/                                # 前端源码
-│   ├── main.tsx                        # React 挂载入口
-│   ├── App.tsx                         # 根组件：导航、路由、全局状态
-│   ├── types.ts                        # TypeScript 类型定义
-│   ├── api.ts                          # API 请求封装与工具函数
-│   ├── ui.tsx                          # 通用 UI 组件（Badge, Brand, Modal 等）
-│   ├── styles.css                      # 全局样式与设计系统
-│   ├── Dashboard.tsx                   # 概览页：统计卡片、趋势图、快捷入口
-│   ├── Library.tsx                     # 知识库管理 + 文档列表
-│   ├── Chat.tsx                        # AI 问答：会话管理、消息流、引用展示
-│   └── Workspace.tsx                   # AI 助手、数据分析、工作空间设置
+knobase/
+├── frontend/                           # 前端工程（React 19 + TypeScript + Vite）
+│   ├── index.html                      # 前端入口 HTML
+│   ├── package.json                    # 前端依赖与脚本
+│   ├── vite.config.ts                  # Vite 配置（代理 /api → Java 9090）
+│   ├── tsconfig.json                   # TypeScript 配置
+│   └── src/                            # 前端源码
+│       ├── main.tsx                    # React 挂载入口
+│       ├── App.tsx                     # 根组件：导航、路由、全局状态
+│       ├── types.ts                    # TypeScript 类型定义
+│       ├── api.ts                      # API 请求封装与工具函数
+│       ├── ui.tsx                      # 通用 UI 组件（Badge, Brand, Modal 等）
+│       ├── styles.css                  # 全局样式与设计系统
+│       ├── Dashboard.tsx               # 概览页：统计卡片、趋势图、快捷入口
+│       ├── Library.tsx                 # 知识库管理 + 文档列表
+│       ├── Chat.tsx                    # AI 问答：会话管理、消息流、引用展示
+│       └── Workspace.tsx               # AI 助手、数据分析、工作空间设置
 │
 ├── backend/
 │   ├── business-service/               # Java 业务服务
@@ -254,6 +255,8 @@ mvn spring-boot:run
 ### 3. 启动前端开发服务器
 
 ```bash
+cd frontend
+
 # 安装前端依赖（首次）
 npm install
 
@@ -269,7 +272,7 @@ Vite 会自动将 `/api` 请求代理到 Java 业务服务 (9090)。
 
 ```bash
 # 前端类型检查与构建
-npm run build
+cd frontend && npm run build
 
 # Java 业务服务集成测试（MockMvc + 桩 AI 服务，不需要 Python 在跑）
 cd backend/business-service && mvn verify

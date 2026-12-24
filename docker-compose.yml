@@ -1,0 +1,56 @@
+services:
+  ai-service:
+    build:
+      context: ./backend/ai-service
+    restart: unless-stopped
+    environment:
+      PYTHONIOENCODING: utf-8
+      RAG_INDEX_PATH: /data/index/retrieval.db
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL_ID: ${LLM_MODEL_ID:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      RERANK_BASE_URL: ${RERANK_BASE_URL:-}
+      RERANK_MODEL_ID: ${RERANK_MODEL_ID:-}
+    volumes:
+      - ai-index:/data/index
+    ports:
+      - "127.0.0.1:9001:9001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  business-service:
+    build:
+      context: ./backend/business-service
+    restart: unless-stopped
+    depends_on:
+      ai-service:
+        condition: service_healthy
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      KNOBASE_AI_URL: http://ai-service:9001
+    volumes:
+      - business-data:/app/data
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - business-service
+    ports:
+      - "5173:80"
+
+volumes:
+  ai-index:
+  business-data:

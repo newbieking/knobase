@@ -212,7 +212,19 @@ knobase/
 
 ## 快速启动
 
-### 环境要求
+### 方式一：Docker Compose 一键启动（推荐）
+
+无需本地安装 Node / Java / Python，默认以离线检索模式启动（如需连接 LLM / Embedding / Rerank 网关，可在根目录创建 `.env` 并填入对应变量）：
+
+```bash
+docker compose up --build -d
+```
+
+启动后访问 `http://localhost:5173`。停止并清理容器可执行 `docker compose down`（H2 数据库与 SQLite 检索索引通过命名卷持久化）。
+
+### 方式二：本地手动启动
+
+#### 环境要求
 
 - **Node.js** ≥ 18
 - **Java** 17+

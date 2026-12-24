@@ -1,0 +1,7 @@
+.venv
+.index
+__pycache__
+*.pyc
+.env
+eval
+test_*.py

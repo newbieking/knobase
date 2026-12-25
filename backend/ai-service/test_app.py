@@ -145,7 +145,7 @@ class ServiceTests(unittest.TestCase):
     def test_chinese_relevant_retrieval(self):
         status, body = request("POST", "/internal/query", query_payload())
         self.assertEqual(status, 200)
-        self.assertEqual(set(body), {"answer", "citations", "elapsed", "model", "mode", "outcome", "refusalReason", "usage"})
+        self.assertEqual(set(body), {"answer", "citations", "elapsed", "model", "mode", "outcome", "refusalReason", "usage", "trace"})
         self.assertEqual(body["mode"], "local")
         self.assertEqual(body["outcome"], "answer")
         self.assertIsNone(body["refusalReason"])

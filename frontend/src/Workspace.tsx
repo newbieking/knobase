@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, ArrowRight, ArrowUpRight, BarChart3, BookOpen, Check, CheckCircle2, ChevronRight, CircleHelp, Clock3, Cpu, FileText, FlaskConical, Globe, Layers3, Loader2, LockKeyhole, MessageSquare, Plus, Save, Settings2, ShieldCheck, Sparkles, Terminal, Trash2, Users, Workflow, X, Zap } from 'lucide-react';
+import { Activity, ArrowUpRight, BarChart3, BookOpen, Check, CheckCircle2, ChevronRight, CircleHelp, Clock3, Cpu, FileText, FlaskConical, Globe, Layers3, Loader2, LockKeyhole, MessageSquare, Plus, Save, Settings2, ShieldCheck, Sparkles, Terminal, Trash2, Users, Workflow, X, Zap } from 'lucide-react';
 import type { Bootstrap, ChatResponse, Settings } from './types';
 import { api, number, relativeTime } from './api';
 import { Badge, Modal, PageHeading, SectionHeading, Toggle, TrendChart } from './ui';
